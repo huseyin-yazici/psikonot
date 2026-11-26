@@ -64,6 +64,17 @@ final class SessionController: ObservableObject {
     @Published var liveNotes = "" {
         didSet { persistLiveNotes() }
     }
+    /// Yüz yüze seansta odada kaç kişi konuşacak (konuşmacı ayrımı için). 0 = bilinmiyor.
+    @Published var inPersonSpeakerCount = 2
+    /// Dosya seçme penceresi açık mı.
+    @Published var isImporterPresented = false
+    /// Seçilen ve içe aktarma onayı bekleyen dosya.
+    @Published var pendingImport: PendingImport?
+
+    struct PendingImport: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
 
     @Published private(set) var apps: [AudioApp] = []
     @Published private(set) var active: ActiveSession?
@@ -71,6 +82,7 @@ final class SessionController: ObservableObject {
     @Published private(set) var sessions: [SavedSession] = []
 
     let levels = LiveLevels()
+    let transcription = TranscriptionService(store: SessionStore())
 
     struct ActiveSession {
         var record: SessionRecord
@@ -112,7 +124,12 @@ final class SessionController: ObservableObject {
 
     /// Ses çalan uygulamaları ve seans listesini yeniler.
     func refresh() {
+        #if DEBUG
+        if isPreview { return }
+        #endif
         sessions = store.all()
+        transcription.loadTranscripts(for: sessions)
+        transcription.refreshModelState()
         guard !isRecording else { return }
         apps = AudioAppCatalog.current()
         if sourceID != Self.allSystemAudioID, !apps.contains(where: { $0.id == sourceID }) {
@@ -145,7 +162,8 @@ final class SessionController: ObservableObject {
             clientAudioSource: source?.displayName,
             consentConfirmed: consentConfirmed,
             clientCode: code.isEmpty ? nil : code,
-            therapistNotes: nil
+            therapistNotes: nil,
+            speakerCount: mode == .inPerson && inPersonSpeakerCount > 0 ? inPersonSpeakerCount : nil
         )
 
         var folder: URL?
@@ -183,6 +201,9 @@ final class SessionController: ObservableObject {
                 reason: "Seans kaydı sürüyor"
             )
             active = ActiveSession(record: record, folder: sessionFolder)
+            // Model seans sürerken yüklensin; bitince çeviri beklemeden başlasın.
+            transcription.keepLoaded = true
+            transcription.prepare()
             liveNotes = ""
             selection = .live
         } catch {
@@ -198,6 +219,9 @@ final class SessionController: ObservableObject {
         guard var session = active else { return }
         systemAudio?.stop()
         microphone?.stop()
+        if let micStart = microphone?.startClock.seconds, let clientStart = systemAudio?.startClock.seconds {
+            session.record.clientChannelOffset = clientStart - micStart
+        }
         systemAudio = nil
         microphone = nil
 
@@ -218,6 +242,11 @@ final class SessionController: ObservableObject {
         levels.reset()
         sessions = store.all()
         selection = .session(session.record.id)
+
+        if transcription.modelState.isAvailable {
+            transcription.enqueue(SavedSession(record: session.record, folder: session.folder))
+        }
+        transcription.keepLoaded = false
     }
 
     // MARK: - Seans düzenleme
@@ -229,6 +258,53 @@ final class SessionController: ObservableObject {
         let folder = sessions[index].folder
         try? store.save(record, in: folder)
         sessions[index] = SavedSession(record: record, folder: folder)
+    }
+
+    // MARK: - Dosya içe aktarma
+
+    /// Başka yerde kaydedilmiş bir ses dosyasını seans olarak ekler ve metne çevirir.
+    /// Dosya seans klasörüne kopyalanır; asıl dosyaya dokunulmaz.
+    @discardableResult
+    func importAudio(from url: URL, clientCode: String, speakerCount: Int?) -> SavedSession? {
+        errorMessage = nil
+        do {
+            let audio = try AVAudioFile(forReading: url)
+            let duration = Double(audio.length) / audio.fileFormat.sampleRate
+            let created = (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date()
+            let code = clientCode.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fileExtension = url.pathExtension.isEmpty ? "m4a" : url.pathExtension.lowercased()
+            let record = SessionRecord(
+                id: UUID(),
+                startedAt: created,
+                endedAt: created.addingTimeInterval(duration),
+                mode: .imported,
+                clientAudioSource: nil,
+                consentConfirmed: true,
+                clientCode: code.isEmpty ? nil : code,
+                therapistNotes: nil,
+                speakerCount: speakerCount,
+                importedFileName: "ice-aktarilan.\(fileExtension)"
+            )
+            let folder = try store.createFolder(for: record)
+            do {
+                try FileManager.default.copyItem(at: url, to: folder.appending(path: record.importedFileName!))
+                try store.save(record, in: folder)
+            } catch {
+                try? FileManager.default.removeItem(at: folder)
+                throw error
+            }
+
+            let saved = SavedSession(record: record, folder: folder)
+            sessions = store.all()
+            selection = .session(record.id)
+            if transcription.modelState.isAvailable {
+                transcription.enqueue(saved)
+            }
+            return saved
+        } catch {
+            errorMessage = "Dosya içe aktarılamadı: \(error.localizedDescription)"
+            return nil
+        }
     }
 
     func moveToTrash(_ session: SavedSession) {
@@ -272,8 +348,12 @@ final class SessionController: ObservableObject {
     // MARK: - Önizleme
 
     #if DEBUG
+    /// Ekran görüntüsü modunda diskteki gerçek seanslar örnek verilerin üzerine yazılmasın.
+    private var isPreview = false
+
     /// Yalnızca ekran görüntüsü almak için: gerçek kayıt başlatmadan arayüz durumunu doldurur.
     func loadPreviewState(_ state: String) {
+        isPreview = true
         apps = [AudioApp(bundleID: "us.zoom.xos", name: "zoom.us", processObjects: [])]
         func record(hoursAgo: Double, minutes: Double?, mode: SessionMode, code: String?, notes: String? = nil) -> SavedSession {
             let start = Date(timeIntervalSinceNow: -hoursAgo * 3600)
@@ -304,6 +384,48 @@ final class SessionController: ObservableObject {
             levels.loadPreview()
             selection = .live
         case "detail":
+            let sample: [(Transcript.Speaker, Double, String)] = [
+                (.therapist, 2, "Hoş geldiniz. Geçen haftadan bu yana neler oldu, nasıl geçti haftanız?"),
+                (.client, 7, "Aslında uykularım biraz daha iyiydi, gece üçte uyanmalar azaldı. Ama iş yeri hâlâ çok zor."),
+                (.therapist, 15, "Uykunuzun biraz düzelmesi güzel bir gelişme. İş yerindeki gerginlik ne zaman artıyor, bir örnek verebilir misiniz?"),
+                (.client, 23, "Özellikle pazartesi sabahları, müdürümüzle haftalık toplantı yaptığımızda. Kalbim hızlanıyor, ellerim terliyor."),
+                (.therapist, 34, "O toplantıda aklınızdan geçen ilk düşünce neydi?"),
+                (.client, 38, "Kesin işten çıkarılacağım, herkes beni yetersiz buluyor diye düşündüm."),
+            ]
+            transcription.loadPreview(
+                transcript: Transcript(
+                    model: TranscriptionService.modelVariant, createdAt: Date(), processingSeconds: 212,
+                    lines: sample.map { Transcript.Line(speaker: $0.0, start: $0.1, end: $0.1 + 6, text: $0.2) }
+                ),
+                for: sessions[0].id
+            )
+            transcription.loadPreviewJob(.init(phase: .transcribing(.client), progress: 0.62), for: sessions[1].id)
+            selection = .session(sessions[0].id)
+        case "imported":
+            let base = sessions[0]
+            var record = base.record
+            record = SessionRecord(id: record.id, startedAt: record.startedAt, endedAt: record.endedAt, mode: .imported,
+                                   clientAudioSource: nil, consentConfirmed: true, clientCode: "MK-11",
+                                   therapistNotes: nil, speakerCount: 2, importedFileName: "ice-aktarilan.mp3")
+            sessions[0] = SavedSession(record: record, folder: base.folder)
+            let sample: [(Int, Double, String)] = [
+                (0, 1, "Bu hafta biraz daha iyiydim ama pazartesi yine zorlandım."),
+                (1, 6, "Pazartesi ne oldu, biraz anlatır mısın?"),
+                (0, 10, "Toplantıda söz aldım, sesim titredi, herkes bana bakıyor gibi geldi."),
+                (1, 17, "O an aklından geçen ilk düşünce neydi?"),
+                (0, 21, "Yine rezil olacağım diye düşündüm."),
+            ]
+            transcription.loadPreview(
+                transcript: Transcript(
+                    model: TranscriptionService.modelVariant, createdAt: Date(), processingSeconds: 21,
+                    lines: sample.map { Transcript.Line(speaker: .room, start: $0.1, end: $0.1 + 4, text: $0.2, speakerIndex: $0.0) },
+                    therapistSpeakerIndex: 1
+                ),
+                for: record.id
+            )
+            selection = .session(record.id)
+        case "transcribing":
+            transcription.loadPreviewJob(.init(phase: .transcribing(.client), progress: 0.62), for: sessions[0].id)
             selection = .session(sessions[0].id)
         default:
             consentConfirmed = true

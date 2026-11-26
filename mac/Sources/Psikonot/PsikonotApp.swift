@@ -36,7 +36,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
-        MainActor.assumeIsolated { DebugSnapshot.runIfRequested() }
+        MainActor.assumeIsolated {
+            DebugSnapshot.runIfRequested()
+            DebugSelfTest.runIfRequested(session: session)
+        }
         #endif
     }
 

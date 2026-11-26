@@ -21,9 +21,17 @@ enum DebugSnapshot {
         session.loadPreviewState(environment["PSIKONOT_SNAPSHOT_STATE"] ?? "new")
         let isMain = environment["PSIKONOT_SNAPSHOT_VIEW"] == "main"
 
-        let root: AnyView = isMain
-            ? AnyView(MainView().environmentObject(session).frame(width: 1000, height: 700))
-            : AnyView(MenuView().environmentObject(session))
+        let view = environment["PSIKONOT_SNAPSHOT_VIEW"] ?? "menu"
+        let root: AnyView
+        switch view {
+        case "main":
+            root = AnyView(MainView().environmentObject(session).frame(width: 1000, height: 700))
+        case "import":
+            root = AnyView(ImportSheet(pending: .init(url: URL(fileURLWithPath: "/tmp/seans-kaydi.m4a")))
+                .environmentObject(session))
+        default:
+            root = AnyView(MenuView().environmentObject(session))
+        }
         let hosting = NSHostingView(rootView: root.background(Color(nsColor: .windowBackgroundColor)))
         hosting.frame.size = hosting.fittingSize
 

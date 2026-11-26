@@ -15,6 +15,7 @@ final class SystemAudioRecorder {
     private var ioProcID: AudioDeviceIOProcID?
     private let queue = DispatchQueue(label: "com.psikonot.system-audio", qos: .userInitiated)
     private let writer = Writer()
+    let startClock = FirstBufferClock()
 
     /// Dosyaya yalnızca `queue` üzerinden erişilir; kapanış sırasını güvenceye alır.
     private final class Writer {
@@ -75,23 +76,17 @@ final class SystemAudioRecorder {
         try check(AudioHardwareCreateProcessTap(description, &tapID), "Bilgisayar sesine bağlanma")
 
         var streamDescription = try tapID.read(kAudioTapPropertyFormat, initial: AudioStreamBasicDescription())
-        guard let format = AVAudioFormat(streamDescription: &streamDescription) else {
-            throw RecorderError.unsupportedFormat
-        }
 
         // Tap'i okuyabilmek için onu içeren özel (başka uygulamalara görünmeyen) bir
-        // toplu ses aygıtı oluşturulur. Saat kaynağı olarak varsayılan çıkış kullanılır.
-        let outputUID = try AudioObjectID.defaultOutputDevice().readString(kAudioDevicePropertyDeviceUID)
+        // toplu ses aygıtı oluşturulur. Bilerek hiçbir çıkış aygıtı eklenmez: saat çıkış
+        // aygıtından gelirse, Bluetooth kulaklık mikrofon açılınca 16 kHz'e geçtiğinde
+        // kayıt hızı da değişir ve danışanın sesi hızlanmış kaydedilir.
         let configuration: [String: Any] = [
             kAudioAggregateDeviceNameKey: "Psikonot Seans Kaydı",
             kAudioAggregateDeviceUIDKey: "com.psikonot.tap.\(UUID().uuidString)",
-            kAudioAggregateDeviceMainSubDeviceKey: outputUID,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
             kAudioAggregateDeviceTapAutoStartKey: true,
-            kAudioAggregateDeviceSubDeviceListKey: [
-                [kAudioSubDeviceUIDKey: outputUID],
-            ],
             kAudioAggregateDeviceTapListKey: [
                 [
                     kAudioSubTapDriftCompensationKey: true,
@@ -103,6 +98,13 @@ final class SystemAudioRecorder {
             AudioHardwareCreateAggregateDevice(configuration as CFDictionary, &aggregateID),
             "Kayıt aygıtı oluşturma"
         )
+
+        // Dosyayı aygıtın gerçekte çalıştığı hızla yaz; tap'in bildirdiği hızla değil.
+        let deviceRate = try aggregateID.read(kAudioDevicePropertyNominalSampleRate, initial: Float64(0))
+        if deviceRate > 0 { streamDescription.mSampleRate = deviceRate }
+        guard let format = AVAudioFormat(streamDescription: &streamDescription) else {
+            throw RecorderError.unsupportedFormat
+        }
 
         let file = try AVAudioFile(
             forWriting: outputURL,
@@ -117,7 +119,8 @@ final class SystemAudioRecorder {
         }
 
         try check(
-            AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggregateID, queue) { _, inputData, _, _, _ in
+            AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggregateID, queue) { [startClock] _, inputData, inputTime, _, _ in
+                startClock.mark(inputTime.pointee.mHostTime)
                 guard let file = writer.file,
                       let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: inputData, deallocator: nil)
                 else { return }

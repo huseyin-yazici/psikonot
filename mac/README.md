@@ -56,6 +56,17 @@ PSIKONOT_SNAPSHOT=/tmp/ekran.png PSIKONOT_SNAPSHOT_VIEW=main PSIKONOT_SNAPSHOT_S
 - `PSIKONOT_SNAPSHOT_STATE`: `new`, `recording` ya da `detail`
 - `PSIKONOT_SNAPSHOT_DARK=1`: koyu tema
 
+### Otomatik kayıt testi (geliştirme)
+
+Debug derlemesi gerçek bir online seansı uçtan uca dener. Seansı başlatır, `say` ile Türkçe bir "danışan" konuşması çalar, bir not yazar, seansı bitirir ve iki dosyanın süresini ve ses seviyesini JSON olarak raporlar:
+
+```bash
+CONFIG=debug scripts/build-app.sh
+open -n --env PSIKONOT_SELFTEST=15 --env PSIKONOT_SELFTEST_REPORT=/tmp/rapor.json build/Psikonot.app
+```
+
+Raporda iki dosyanın `seconds` değeri seans süresine yakın olmalı. Danışan dosyası belirgin şekilde kısaysa ses yanlış hızda kaydediliyor demektir.
+
 ## Kayıtlar nerede?
 
 `~/Library/Application Support/Psikonot/Seanslar/<tarih_saat>/`
@@ -64,10 +75,47 @@ PSIKONOT_SNAPSHOT=/tmp/ekran.png PSIKONOT_SNAPSHOT_VIEW=main PSIKONOT_SNAPSHOT_S
 - Klasör yalnızca kullanıcı tarafından okunabilir (700) ve Time Machine yedeğinin dışında tutulur.
 - Kayıt başlarken `seans.json` hemen yazılır. Uygulama çökerse seans listede "Yarım kaldı" olarak görünür.
 
+## Metne çevirme (cihaz üzerinde)
+
+Seans bitince kayıt bu Mac'te, [WhisperKit](https://github.com/argmaxinc/argmax-oss-swift) ile Türkçe metne çevrilir. Ses hiçbir sunucuya gönderilmez.
+
+- **Modeller:** Whisper `openai_whisper-large-v3-v20240930_626MB` (627 MB) ve SpeakerKit (~11 MB). Kullanıcı "Modeli indir" düğmesine bastığında `~/Library/Application Support/Psikonot/Modeller` klasörüne iner. Klasör yedek dışında tutulur.
+- **Yükleme:** Model, kayıt başlarken arka planda belleğe yüklenir. Seans bitince çeviri beklemeden başlar; kuyruk boşalınca model bellekten bırakılır (~1 GB).
+- **İki kanal:** Her kanal ayrı çevrilir, sonra zamana göre birleştirilir. Kanalların başlama farkı `seans.json` dosyasında `clientChannelOffset` olarak tutulur.
+- **Uydurma metin filtresi:** Whisper sessiz bölümlerde "Altyazı M.K." gibi kalıplar uydurabiliyor. VAD ile sessizlik atlanır, bilinen kalıplar ve "konuşma yok" olasılığı yüksek parçalar atılır.
+- **Döküm:** `metin.json`. Psikolog kopyalayabilir; notta kullanmadan önce kontrol etmesi istenir.
+
+### Tek kaynaklı kayıtlar: konuşmacı ayrımı
+
+Yüz yüze seansta ve içe aktarılan dosyalarda tek ses kaynağı olduğu için konuşmacılar [SpeakerKit](https://github.com/argmaxinc/argmax-oss-swift) ile (pyannote, ~11 MB, cihaz üzerinde) sesten ayrılır.
+
+- Kişi sayısı seansta ya da içe aktarırken seçilir (varsayılan 2; "Bilmiyorum" otomatik bulur).
+- Psikoloğun hangi kişi olduğu soru sayısından tahmin edilir; döküm ekranından değiştirilebilir.
+- Whisper uzun parçalardaki kısa cümleleri bazen atlıyor. Konuşmacı ayrımının konuşma bulduğu ama metinde karşılığı olmayan anlar ayrıca kesilip çevrilir.
+- Her kayıt çevrilmeden önce 16 kHz mono WAV'a dönüştürülür (geçici dosya, iş bitince silinir).
+
+### Ses dosyası içe aktarma
+
+Kenar çubuğundaki "Ses dosyası içe aktar" ile ya da dosyayı pencereye sürükleyerek. Danışan kodu, kişi sayısı ve rıza onayı sorulur. Dosya seans klasörüne kopyalanır; asıl dosyaya dokunulmaz. Deneme:
+
+```bash
+open -n --env PSIKONOT_SELFTEST_IMPORT=/yol/kayit.mp3 --env PSIKONOT_SELFTEST_SPEAKERS=2 \
+  --env PSIKONOT_SELFTEST_REPORT=/tmp/rapor.json build/Psikonot.app
+```
+
+Test sonuçları: [docs/ses-metin-testi.md](../docs/ses-metin-testi.md). Uçtan uca deneme (kayıt + çeviri):
+
+```bash
+CONFIG=debug scripts/build-app.sh
+open -n --env PSIKONOT_SELFTEST=20 --env PSIKONOT_SELFTEST_TRANSCRIBE=1 \
+  --env PSIKONOT_SELFTEST_REPORT=/tmp/rapor.json build/Psikonot.app
+```
+
 ## Henüz olmayanlar
 
-- [ ] Kaydı şifreleyip sunucuya yükleme, ardından yereldeki dosyayı silme
-- [ ] Not taslağı hazır olunca bildirim
+- [ ] Metin dökümünden not taslağı (Claude API, sunucu üzerinden)
+- [ ] Döküm bitince bildirim
+- [ ] Döküm bittikten sonra ses dosyasını silme seçeneği
 - [ ] Web uygulamasıyla giriş ve danışan eşleştirme
 - [ ] Hoparlörle görüşmede yankı engelleme (şimdilik kulaklık önerilir)
 - [ ] Notarize edilmiş dağıtım ve otomatik güncelleme

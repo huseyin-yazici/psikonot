@@ -31,21 +31,24 @@ struct SessionDetailView: View {
             VStack(alignment: .leading, spacing: 24) {
                 header
 
-                PipelineView(steps: [
-                    record.isComplete
-                        ? PipelineStep(title: "Kayıt", detail: Formatters.duration(record.duration), state: .done)
-                        : PipelineStep(title: "Kayıt", detail: "Yarım kaldı", state: .warning),
-                    PipelineStep(title: "Metne çevirme", detail: "Yakında", state: .upcoming),
-                    PipelineStep(title: "Not taslağı", detail: "Yakında", state: .upcoming),
-                ])
-                .card()
+                DetailPipeline(transcription: session.transcription, saved: saved)
+                    .card()
+
+                TranscriptSection(transcription: session.transcription, saved: saved)
 
                 VStack(alignment: .leading, spacing: 10) {
                     SectionHeader(title: "Kayıtlar")
                     VStack(spacing: 14) {
-                        AudioFileRow(playback: playback, channel: .therapist, url: saved.microphoneURL)
-                        if record.mode == .online {
+                        switch record.mode {
+                        case .online:
+                            AudioFileRow(playback: playback, channel: .therapist, url: saved.microphoneURL)
                             AudioFileRow(playback: playback, channel: .client, url: saved.clientURL)
+                        case .inPerson:
+                            AudioFileRow(playback: playback, channel: .therapist, url: saved.microphoneURL,
+                                         title: "Oda · mikrofon")
+                        case .imported:
+                            AudioFileRow(playback: playback, channel: .therapist, url: saved.primaryAudioURL,
+                                         title: "İçe aktarılan kayıt")
                         }
                     }
                     .card()
@@ -86,7 +89,7 @@ struct SessionDetailView: View {
                         HStack(alignment: .top, spacing: 10) {
                             Image(systemName: "text.badge.star")
                                 .foregroundStyle(Color.pkAccent)
-                            Text("Metne çevirme eklendiğinde taslak bu başlıklarla otomatik hazırlanacak. Siz kontrol edip onaylamadan hiçbir yere kaydedilmeyecek.")
+                            Text("Yakında: taslak, metin dökümünden bu başlıklarla otomatik hazırlanacak. Siz kontrol edip onaylamadan hiçbir yere kaydedilmeyecek.")
                                 .font(.callout)
                                 .foregroundStyle(Color.pkInk)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -172,5 +175,41 @@ struct SessionDetailView: View {
             .font(.callout)
             .foregroundStyle(Color.pkMuted)
         }
+    }
+}
+
+/// Kayıt → Metne çevirme → Not taslağı adımlarının bu seanstaki durumu.
+private struct DetailPipeline: View {
+    @ObservedObject var transcription: TranscriptionService
+    let saved: SavedSession
+
+    var body: some View {
+        let record = saved.record
+        PipelineView(steps: [
+            record.isComplete
+                ? PipelineStep(
+                    title: "Kayıt",
+                    detail: record.mode == .imported
+                        ? "İçe aktarıldı · \(Formatters.duration(record.duration))"
+                        : Formatters.duration(record.duration),
+                    state: .done
+                )
+                : PipelineStep(title: "Kayıt", detail: "Yarım kaldı", state: .warning),
+            transcriptionStep,
+            PipelineStep(title: "Not taslağı", detail: "Yakında", state: .upcoming),
+        ])
+    }
+
+    private var transcriptionStep: PipelineStep {
+        if let transcript = transcription.transcript(for: saved) {
+            return PipelineStep(title: "Metne çevirme", detail: "\(transcript.lines.count) bölüm, bu Mac'te", state: .done)
+        }
+        if let job = transcription.jobs[saved.id] {
+            if case .failed = job.phase {
+                return PipelineStep(title: "Metne çevirme", detail: "Tamamlanamadı", state: .warning)
+            }
+            return PipelineStep(title: "Metne çevirme", detail: job.phase.title, state: .active)
+        }
+        return PipelineStep(title: "Metne çevirme", detail: "Henüz çevrilmedi", state: .upcoming)
     }
 }

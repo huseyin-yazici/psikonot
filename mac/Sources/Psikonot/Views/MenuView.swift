@@ -51,7 +51,7 @@ struct MenuView: View {
     private var setup: some View {
         VStack(alignment: .leading, spacing: 12) {
             Picker("Seans türü", selection: $session.mode) {
-                ForEach(SessionMode.allCases) { mode in
+                ForEach(SessionMode.recordable) { mode in
                     Text(mode.title).tag(mode)
                 }
             }

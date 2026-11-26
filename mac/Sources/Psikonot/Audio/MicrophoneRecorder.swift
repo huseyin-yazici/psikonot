@@ -4,6 +4,7 @@ import AVFoundation
 final class MicrophoneRecorder {
     private let engine = AVAudioEngine()
     private var file: AVAudioFile?
+    let startClock = FirstBufferClock()
 
     func start(outputURL: URL, onLevel: @escaping @MainActor @Sendable (Float) -> Void) throws {
         let input = engine.inputNode
@@ -29,7 +30,9 @@ final class MicrophoneRecorder {
         self.file = file
         let meter = LevelMeter(onLevel: onLevel)
 
-        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { buffer, _ in
+        let startClock = startClock
+        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { buffer, when in
+            if when.isHostTimeValid { startClock.mark(when.hostTime) }
             guard let mono = Self.downmix(buffer, to: monoFormat) else { return }
             try? file.write(from: mono)
             meter.feed(rms: AudioLevel.rms(of: mono.audioBufferList))

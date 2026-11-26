@@ -15,6 +15,7 @@ struct MainView: View {
         }
         .tint(.pkAccent)
         .frame(minWidth: 820, minHeight: 580)
+        .audioImport(session)
         .onAppear { session.refresh() }
     }
 
@@ -46,6 +47,14 @@ private struct Sidebar: View {
                     Label("Yeni seans", systemImage: "plus.circle.fill")
                         .font(.body.weight(.medium))
                         .tag(SidebarItem.newSession)
+                    Button {
+                        session.isImporterPresented = true
+                    } label: {
+                        Label("Ses dosyası içe aktar", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(.plain)
+                    .selectionDisabled()
+                    .help("Başka bir yerde kaydettiğiniz seansı ekleyin. Dosyayı pencereye sürükleyip bırakabilirsiniz de.")
                 }
             }
 
@@ -61,7 +70,7 @@ private struct Sidebar: View {
                 ForEach(SessionGroup.make(from: session.sessions)) { group in
                     Section(group.title) {
                         ForEach(group.sessions) { saved in
-                            SessionSidebarRow(record: saved.record)
+                            SessionSidebarRow(record: saved.record, transcription: session.transcription)
                                 .tag(SidebarItem.session(saved.id))
                         }
                     }
@@ -96,6 +105,13 @@ private struct LiveSidebarRow: View {
 
 private struct SessionSidebarRow: View {
     let record: SessionRecord
+    @ObservedObject var transcription: TranscriptionService
+
+    private var isTranscribing: Bool {
+        guard let job = transcription.jobs[record.id] else { return false }
+        if case .failed = job.phase { return false }
+        return true
+    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -111,7 +127,9 @@ private struct SessionSidebarRow: View {
                     .foregroundStyle(Color.pkMuted)
             }
             Spacer(minLength: 4)
-            if record.isComplete {
+            if isTranscribing {
+                StatusPill(text: "Çevriliyor", tone: .accent)
+            } else if record.isComplete {
                 Text(Formatters.duration(record.duration))
                     .font(.caption)
                     .monospacedDigit()

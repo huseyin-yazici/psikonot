@@ -94,7 +94,7 @@ struct ChannelMeterCard: View {
 // MARK: - Süreç adımları
 
 struct PipelineStep: Identifiable {
-    enum State { case done, warning, upcoming }
+    enum State { case done, active, warning, upcoming }
 
     let title: String
     let detail: String
@@ -145,6 +145,12 @@ struct PipelineView: View {
                 Image(systemName: "checkmark")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(Color.pkAccentInk)
+            case .active:
+                Circle().fill(Color.pkAccentSoft)
+                Circle().strokeBorder(Color.pkAccent, lineWidth: 1.5)
+                Text("\(number)")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(Color.pkAccent)
             case .warning:
                 Circle().fill(Color.pkWarning.opacity(0.16))
                 Image(systemName: "exclamationmark")
@@ -210,6 +216,8 @@ struct AudioFileRow: View {
     @ObservedObject var playback: AudioPlayback
     let channel: AudioChannel
     let url: URL
+    /// Boşsa kanala göre ("Siz · mikrofon" / "Danışan · bilgisayar sesi").
+    var title: String?
     @State private var duration: TimeInterval?
     @State private var exists = true
 
@@ -233,7 +241,7 @@ struct AudioFileRow: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Text(channel == .therapist ? "Siz · mikrofon" : "Danışan · bilgisayar sesi")
+                    Text(title ?? (channel == .therapist ? "Siz · mikrofon" : "Danışan · bilgisayar sesi"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Color.pkInk)
                     Spacer()

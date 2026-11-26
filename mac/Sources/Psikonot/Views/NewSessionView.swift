@@ -13,6 +13,14 @@ struct NewSessionView: View {
                         .foregroundStyle(Color.pkInk)
                     Text("Seansı başlatın; Psikonot sizin ve danışanınızın sesini ayrı ayrı kaydetsin.")
                         .foregroundStyle(Color.pkMuted)
+                    Button {
+                        session.isImporterPresented = true
+                    } label: {
+                        Label("Kayıtlı bir ses dosyanız mı var? İçe aktarın", systemImage: "square.and.arrow.down")
+                            .font(.callout)
+                    }
+                    .buttonStyle(.textLink)
+                    .padding(.top, 2)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -72,6 +80,17 @@ struct NewSessionView: View {
                     }
                 }
 
+                if session.mode == .inPerson {
+                    VStack(alignment: .leading, spacing: 8) {
+                        SectionHeader(title: "Odada kaç kişi konuşacak?")
+                        SpeakerCountPicker(count: $session.inPersonSpeakerCount)
+                        Text("Tek mikrofonda konuşmacılar sesten ayrılır. Bireysel seans için 2; çift ya da aile terapisinde kişi sayısını seçin.")
+                            .font(.caption)
+                            .foregroundStyle(Color.pkMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
                 ConsentBox()
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -97,11 +116,15 @@ struct NewSessionView: View {
 
                 VStack(alignment: .leading, spacing: 14) {
                     SectionHeader(title: "Seanstan sonra")
-                    PipelineView(steps: [
-                        PipelineStep(title: "Kayıt", detail: "İki kanal, bu Mac'te saklanır.", state: .done),
-                        PipelineStep(title: "Metne çevirme", detail: "Türkçe, konuşmacılar ayrı. Yakında.", state: .upcoming),
-                        PipelineStep(title: "Not taslağı", detail: "Seçtiğiniz şablonla. Yakında.", state: .upcoming),
-                    ])
+                    VStack(alignment: .leading, spacing: 18) {
+                        PipelineView(steps: [
+                            PipelineStep(title: "Kayıt", detail: "İki kanal, bu Mac'te saklanır.", state: .done),
+                            PipelineStep(title: "Metne çevirme", detail: "Türkçe, bu Mac'te. Ses dışarı çıkmaz.", state: .done),
+                            PipelineStep(title: "Not taslağı", detail: "Seçtiğiniz şablonla. Yakında.", state: .upcoming),
+                        ])
+                        Divider()
+                        ModelStatusRow(transcription: session.transcription)
+                    }
                     .card()
                 }
             }
