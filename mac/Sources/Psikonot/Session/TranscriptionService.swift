@@ -180,7 +180,9 @@ final class TranscriptionService: ObservableObject {
     }
 
     /// Kayıt sürerken modeller bellekte tutulur; seans bitip kuyruk boşalınca bırakılır.
-    var keepLoaded = false {
+    /// Kayıt sürerken başlayan çeviriler de yavaşlatılır (tek iş parçacığı, düşük öncelik):
+    /// ardışık seanslarda önceki seansın çevirisi Zoom'u ve kaydı zorlamasın.
+    @Published var keepLoaded = false {
         didSet { if !keepLoaded { unloadIfIdle() } }
     }
 
@@ -234,7 +236,7 @@ final class TranscriptionService: ObservableObject {
     private func startQueueIfPossible() {
         guard !isWorking, modelState.isAvailable, !queue.isEmpty else { return }
         isWorking = true
-        Task {
+        Task(priority: keepLoaded ? .utility : nil) {
             while let next = queue.first {
                 queue.removeFirst()
                 await run(next)
@@ -497,7 +499,8 @@ final class TranscriptionService: ObservableObject {
             clipTimestamps: clips,
             // WhisperKit CLI ile aynı ayar: ilk kelime güven eşiği kapalı.
             firstTokenLogProbThreshold: nil,
-            concurrentWorkerCount: 4,
+            // Kayıt sürüyorsa tek iş parçacığı; seans bitince başlayan çeviriler yine 4 ile çalışır.
+            concurrentWorkerCount: keepLoaded ? 1 : 4,
             // Sessiz bölümleri atlar: hem hızlandırır hem uydurma metni azaltır.
             // Belirli parçalar istendiyse yalnızca onlar çevrilir.
             chunkingStrategy: clips.isEmpty ? .vad : ChunkingStrategy.none

@@ -1,132 +1,116 @@
 import SwiftUI
 
-/// Kaydedilmiş bir seansın ayrıntıları.
+/// Kaydedilmiş bir seans: tek bir belge. Üstte başlık ve ses ekleri, altında psikoloğun
+/// notları, metin dökümü ve (yakında) not taslağı.
 struct SessionDetailView: View {
     @EnvironmentObject private var session: SessionController
     let saved: SavedSession
 
-    @StateObject private var playback = AudioPlayback()
+    /// Görünüm kimliği seansa bağlı (`.id(id)`), bu yüzden oynatıcı seans başına bir kez oluşur.
+    /// Gözlenmez: her saniyedeki konum değişimi yalnızca şerit ve dökümü yeniden çizer.
+    @State private var player: SessionPlayer
     @State private var notes: String
     @State private var confirmTrash = false
 
     init(saved: SavedSession) {
         self.saved = saved
         _notes = State(initialValue: saved.record.therapistNotes ?? "")
+        _player = State(initialValue: SessionPlayer(tracks: Self.tracks(for: saved)))
+    }
+
+    private static func tracks(for saved: SavedSession) -> [SessionPlayer.Track] {
+        switch saved.record.mode {
+        case .online:
+            return [
+                .init(url: saved.microphoneURL, offset: 0),
+                .init(url: saved.clientURL, offset: saved.record.clientChannelOffset ?? 0),
+            ]
+        case .inPerson:
+            return [.init(url: saved.microphoneURL, offset: 0)]
+        case .imported:
+            return [.init(url: saved.primaryAudioURL, offset: 0)]
+        }
     }
 
     private var record: SessionRecord { saved.record }
 
-    /// Not taslağının başlıkları (docs/proje-dosyasi.md, bölüm 3).
-    private static let draftSections = [
-        "Danışanın getirdiği konu",
-        "Gözlemler",
-        "Uygulanan teknikler",
-        "Verilen ev ödevi",
-        "Risk notu (varsa)",
-        "Bir sonraki seansın planı",
-    ]
-
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                header
-
-                DetailPipeline(transcription: session.transcription, saved: saved)
-                    .card()
-
-                TranscriptSection(transcription: session.transcription, saved: saved)
-
-                VStack(alignment: .leading, spacing: 10) {
-                    SectionHeader(title: "Kayıtlar")
-                    VStack(spacing: 14) {
-                        switch record.mode {
-                        case .online:
-                            AudioFileRow(playback: playback, channel: .therapist, url: saved.microphoneURL)
-                            AudioFileRow(playback: playback, channel: .client, url: saved.clientURL)
-                        case .inPerson:
-                            AudioFileRow(playback: playback, channel: .therapist, url: saved.microphoneURL,
-                                         title: "Oda · mikrofon")
-                        case .imported:
-                            AudioFileRow(playback: playback, channel: .therapist, url: saved.primaryAudioURL,
-                                         title: "İçe aktarılan kayıt")
-                        }
-                    }
-                    .card()
-                    if !record.isComplete {
-                        Text("Seans düzgün kapanmadığı için ses dosyası okunamayabilir.")
-                            .font(.caption)
-                            .foregroundStyle(Color.pkWarning)
-                    }
+        DocumentPage {
+            ScrollViewReader { scroller in
+            VStack(alignment: .leading, spacing: 0) {
+            DocumentHeader(dateLine: Formatters.documentDate(record.startedAt), monogram: record.title) {
+                Text(record.title)
+                    .font(.pkDocTitle)
+                    .foregroundStyle(Color.pkInk)
+                    .textSelection(.enabled)
+            } properties: {
+                PropertyChip(text: record.mode.title, systemImage: record.mode.systemImage)
+                if record.isComplete {
+                    PropertyChip(text: Formatters.duration(record.duration), systemImage: "clock")
+                } else {
+                    PropertyChip(text: "Yarım kaldı", systemImage: "exclamationmark.triangle", tint: .pkWarning)
                 }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionHeader(title: "Seans notlarınız", detail: "Otomatik kaydedilir")
-                    TextEditor(text: $notes)
-                        .font(.body)
-                        .scrollContentBackground(.hidden)
-                        .padding(10)
-                        .frame(minHeight: 120)
-                        .background(Color.pkSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.pkLine))
-                        .overlay(alignment: .topLeading) {
-                            if notes.isEmpty {
-                                Text("Bu seansla ilgili not ekleyin.")
-                                    .foregroundStyle(Color.pkMuted.opacity(0.7))
-                                    .padding(.horizontal, 15)
-                                    .padding(.vertical, 10)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                        .accessibilityLabel("Seans notlarınız")
-                        .onChange(of: notes) { _, newValue in
-                            session.updateNotes(newValue, for: saved.id)
-                        }
+                if let source = record.clientAudioSource {
+                    PropertyChip(text: source, systemImage: "speaker.wave.2")
                 }
-
-                VStack(alignment: .leading, spacing: 10) {
-                    SectionHeader(title: "Not taslağı")
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: "text.badge.star")
-                                .foregroundStyle(Color.pkAccent)
-                            Text("Yakında: taslak, metin dökümünden bu başlıklarla otomatik hazırlanacak. Siz kontrol edip onaylamadan hiçbir yere kaydedilmeyecek.")
-                                .font(.callout)
-                                .foregroundStyle(Color.pkInk)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(Self.draftSections, id: \.self) { title in
-                                HStack {
-                                    Text(title)
-                                        .font(.callout)
-                                        .foregroundStyle(Color.pkMuted)
-                                    Spacer()
-                                    RoundedRectangle(cornerRadius: 3)
-                                        .fill(Color.pkLine.opacity(0.7))
-                                        .frame(width: 90, height: 6)
-                                        .accessibilityHidden(true)
-                                }
-                                .padding(.vertical, 9)
-                                if title != Self.draftSections.last {
-                                    Divider()
-                                }
-                            }
-                        }
-                        Text("Psikonot teşhis koymaz, tedavi önermez; yalnızca seansta konuşulanları belgeler.")
-                            .font(.caption)
-                            .foregroundStyle(Color.pkMuted)
+                if let client = session.client(for: saved) {
+                    Button {
+                        session.sidebarMode = .clients
+                        session.selection = .client(client.id)
+                    } label: {
+                        PropertyChip(text: client.trimmedLabel ?? "Danışan sayfası", systemImage: "person.crop.circle", tint: .pkAccent)
                     }
-                    .card()
+                    .buttonStyle(.plain)
+                    .help("\(client.code) danışan sayfasını aç")
                 }
+                TranscriptChip(transcription: session.transcription, saved: saved)
             }
-            .frame(maxWidth: 640, alignment: .leading)
-            .padding(.horizontal, 40)
-            .padding(.vertical, 36)
-            .frame(maxWidth: .infinity)
+            .pkAppear()
+
+            SessionTimeline(
+                player: player,
+                transcript: session.transcription.transcript(for: saved),
+                fallbackDuration: record.duration
+            ) { time in
+                scroll(scroller, to: time)
+            }
+            .padding(.bottom, record.isComplete && record.stoppedAtLimit != true ? 36 : 8)
+            .pkAppear(delay: 0.04)
+
+            if record.stoppedAtLimit == true {
+                Text("Kayıt 3 saat sınırında kendiliğinden durduruldu.")
+                    .font(.pkMeta)
+                    .foregroundStyle(Color.pkWarning)
+                    .padding(.bottom, 28)
+            }
+
+            if !record.isComplete {
+                Text("Seans düzgün kapanmadığı için ses dosyası okunamayabilir.")
+                    .font(.pkMeta)
+                    .foregroundStyle(Color.pkWarning)
+                    .padding(.bottom, 28)
+            }
+
+            DocSection("Notlarım") {
+                DocumentEditor(text: $notes, placeholder: "Bu seansla ilgili not ekleyin…", minHeight: 60)
+                    .accessibilityLabel("Seans notlarınız")
+                    .onChange(of: notes) { _, newValue in
+                        session.updateNotes(newValue, for: saved.id)
+                    }
+            }
+            .pkAppear(delay: 0.08)
+
+            TranscriptSection(transcription: session.transcription, saved: saved, player: player)
+                .pkAppear(delay: 0.12)
+
+            NoteDraftPlaceholder()
+                .pkAppear(delay: 0.16)
+            }
+            }
         }
-        .navigationTitle(record.title)
+        .navigationTitle("")
         .toolbar {
-            ToolbarItemGroup {
+            ToolbarItemGroup(placement: .primaryAction) {
                 Button {
                     session.reveal(saved)
                 } label: {
@@ -147,69 +131,101 @@ struct SessionDetailView: View {
             isPresented: $confirmTrash
         ) {
             Button("Çöp Kutusu'na taşı", role: .destructive) {
-                playback.stop()
+                player.stop()
                 session.moveToTrash(saved)
             }
             Button("Vazgeç", role: .cancel) {}
         } message: {
             Text("\(Formatters.shortDate(record.startedAt)) \(Formatters.time(record.startedAt)) tarihli seansın ses dosyaları ve notları Çöp Kutusu'na taşınır. Çöp Kutusu boşaltılana kadar geri alabilirsiniz.")
         }
-        .onDisappear { playback.stop() }
+        .onDisappear { player.stop() }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text(record.title)
-                    .font(.pkTitle(28))
-                    .foregroundStyle(Color.pkInk)
-                if !record.isComplete {
-                    StatusPill(text: "Yarım kaldı", tone: .warning)
-                }
-            }
-            HStack(spacing: 14) {
-                Label(Formatters.longDate(record.startedAt), systemImage: "calendar")
-                Label(Formatters.time(record.startedAt), systemImage: "clock")
-                Label(record.mode.title, systemImage: record.mode.systemImage)
-            }
-            .font(.callout)
-            .foregroundStyle(Color.pkMuted)
+    /// Şeritte tıklanan andaki konuşma sırasını ekrana getir.
+    private func scroll(_ scroller: ScrollViewProxy, to time: Double) {
+        guard let turns = session.transcription.transcript(for: saved)?.turns(),
+              let turn = turns.last(where: { $0.start <= time + 0.5 }) ?? turns.first else { return }
+        pkWithAnimation(.pkSpring) {
+            scroller.scrollTo(turn.anchorID, anchor: UnitPoint(x: 0, y: 0.3))
         }
     }
 }
 
-/// Kayıt → Metne çevirme → Not taslağı adımlarının bu seanstaki durumu.
-private struct DetailPipeline: View {
+/// Başlığın altındaki döküm durumu etiketi.
+private struct TranscriptChip: View {
     @ObservedObject var transcription: TranscriptionService
     let saved: SavedSession
 
-    var body: some View {
-        let record = saved.record
-        PipelineView(steps: [
-            record.isComplete
-                ? PipelineStep(
-                    title: "Kayıt",
-                    detail: record.mode == .imported
-                        ? "İçe aktarıldı · \(Formatters.duration(record.duration))"
-                        : Formatters.duration(record.duration),
-                    state: .done
-                )
-                : PipelineStep(title: "Kayıt", detail: "Yarım kaldı", state: .warning),
-            transcriptionStep,
-            PipelineStep(title: "Not taslağı", detail: "Yakında", state: .upcoming),
-        ])
+    private enum Status { case none, working, failed, ready }
+
+    private var status: Status {
+        if transcription.transcript(for: saved) != nil { return .ready }
+        guard let job = transcription.jobs[saved.id] else { return .none }
+        if case .failed = job.phase { return .failed }
+        return .working
     }
 
-    private var transcriptionStep: PipelineStep {
-        if let transcript = transcription.transcript(for: saved) {
-            return PipelineStep(title: "Metne çevirme", detail: "\(transcript.lines.count) bölüm, bu Mac'te", state: .done)
-        }
-        if let job = transcription.jobs[saved.id] {
-            if case .failed = job.phase {
-                return PipelineStep(title: "Metne çevirme", detail: "Tamamlanamadı", state: .warning)
+    var body: some View {
+        // Durum değişince etiket küçülerek gider, yenisi büyüyerek gelir.
+        ZStack {
+            switch status {
+            case .ready:
+                PropertyChip(text: "Döküm hazır", systemImage: "checkmark", tint: .pkAccent)
+                    .transition(.pkPop)
+            case .failed:
+                PropertyChip(text: "Çevrilemedi", systemImage: "exclamationmark.circle", tint: .pkDanger)
+                    .transition(.pkPop)
+            case .working:
+                PropertyChip(text: "Çevriliyor", systemImage: "text.bubble", tint: .pkAccent)
+                    .symbolEffect(.pulse, options: .repeating)
+                    .transition(.pkPop)
+            case .none:
+                EmptyView()
             }
-            return PipelineStep(title: "Metne çevirme", detail: job.phase.title, state: .active)
         }
-        return PipelineStep(title: "Metne çevirme", detail: "Henüz çevrilmedi", state: .upcoming)
+        .pkAnimation(.pkSpring, value: status)
+    }
+}
+
+/// Not taslağı henüz yok. Yerini ve başlıklarını şimdiden gösterir.
+private struct NoteDraftPlaceholder: View {
+    /// docs/proje-dosyasi.md, bölüm 3.
+    private static let sections = [
+        "Danışanın getirdiği konu",
+        "Gözlemler",
+        "Uygulanan teknikler",
+        "Verilen ev ödevi",
+        "Risk notu (varsa)",
+        "Bir sonraki seansın planı",
+    ]
+
+    var body: some View {
+        DocSection("Not taslağı", trailing: {
+            Text("Yakında")
+                .foregroundStyle(Color.pkFaint)
+        }) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Taslak, metin dökümünden bu başlıklarla hazırlanacak. Siz kontrol edip onaylamadan hiçbir yere kaydedilmeyecek.")
+                    .font(.pkBody)
+                    .foregroundStyle(Color.pkMuted)
+                    .lineSpacing(pkBodyLineSpacing)
+                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Self.sections, id: \.self) { title in
+                        HStack(spacing: 10) {
+                            Circle()
+                                .fill(Color.pkLine)
+                                .frame(width: 5, height: 5)
+                            Text(title)
+                                .font(.pkBody)
+                                .foregroundStyle(Color.pkFaint)
+                        }
+                    }
+                }
+                Text("Psikonot teşhis koymaz, tedavi önermez; yalnızca seansta konuşulanları belgeler.")
+                    .font(.pkMeta)
+                    .foregroundStyle(Color.pkFaint)
+            }
+        }
     }
 }

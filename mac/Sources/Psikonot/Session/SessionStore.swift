@@ -44,6 +44,8 @@ struct SessionRecord: Codable, Identifiable {
     let consentConfirmed: Bool
     /// İsim yerine kullanılan danışan kodu, ör. "AY-03".
     var clientCode: String?
+    /// Bağlı olduğu danışan (`danisanlar.json`). Kod yine burada da tutulur; isim etiketi tutulmaz.
+    var clientID: UUID?
     /// Psikoloğun seans sırasında ya da sonrasında yazdığı notlar.
     var therapistNotes: String?
     /// Danışan kanalının ilk sesinin, mikrofon kanalının ilk sesinden kaç saniye sonra
@@ -53,6 +55,10 @@ struct SessionRecord: Codable, Identifiable {
     var speakerCount: Int?
     /// İçe aktarılan kayıtta, seans klasörüne kopyalanan dosyanın adı.
     var importedFileName: String?
+    /// Kayıt başlarken planlanan bitiş (takvimden ya da seçilen süreden).
+    var plannedEnd: Date?
+    /// Kayıt 3 saatlik sınırda kendiliğinden durduruldu.
+    var stoppedAtLimit: Bool?
 
     var duration: TimeInterval? {
         endedAt.map { $0.timeIntervalSince(startedAt) }

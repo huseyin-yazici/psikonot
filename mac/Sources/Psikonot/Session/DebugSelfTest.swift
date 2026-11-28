@@ -51,7 +51,8 @@ enum DebugSelfTest {
             var therapistPeak: Float = 0
             var clientPeak: Float = 0
             let end = Date().addingTimeInterval(seconds)
-            while Date() < end {
+            // PSIKONOT_GUARD_SCALE ile 3 saat sınırı kısaltıldıysa kayıt erken durabilir.
+            while Date() < end, session.isRecording {
                 try? await Task.sleep(for: .milliseconds(250))
                 therapistPeak = max(therapistPeak, session.levels.therapist.max() ?? 0)
                 clientPeak = max(clientPeak, session.levels.client.max() ?? 0)
@@ -71,6 +72,9 @@ enum DebugSelfTest {
             report["microphoneAuthorization"] = AVCaptureDevice.authorizationStatus(for: .audio).rawValue
             let stored = session.session(active.record.id)
             report["clientChannelOffset"] = stored?.record.clientChannelOffset ?? NSNull()
+            report["plannedEnd"] = stored?.record.plannedEnd.map { ISO8601DateFormatter().string(from: $0) } ?? NSNull()
+            report["stoppedAtLimit"] = stored?.record.stoppedAtLimit ?? false
+            report["recordedSeconds"] = stored?.record.duration ?? NSNull()
 
             // PSIKONOT_SELFTEST_TRANSCRIBE=1: seans bitince başlayan çeviriyi de bekle.
             if environment["PSIKONOT_SELFTEST_TRANSCRIBE"] == "1", let stored {
@@ -110,7 +114,7 @@ enum DebugSelfTest {
             var report: [String: Any] = ["import": path]
             session.refresh()
             let started = Date()
-            guard let saved = session.importAudio(from: URL(fileURLWithPath: path), clientCode: "TEST-IMPORT",
+            guard let saved = await session.importAudio(from: URL(fileURLWithPath: path), clientCode: "TEST-IMPORT",
                                                   speakerCount: speakers) else {
                 report["error"] = session.errorMessage ?? "İçe aktarılamadı"
                 finish(report, to: reportURL)

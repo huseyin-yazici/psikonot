@@ -28,101 +28,204 @@ extension TranscriptionService.Job.Phase {
     }
 }
 
-/// Seans detayındaki "Metin dökümü" bölümü: modeli indirme, ilerleme, döküm.
+/// Belgedeki "Döküm" bölümü: modeli indirme, ilerleme ya da döküm.
 struct TranscriptSection: View {
     @ObservedObject var transcription: TranscriptionService
     let saved: SavedSession
+    /// Seansın oynatıcısı: çalan satır vurgulanır, zamana tıklayınca o andan çalar.
+    var player: SessionPlayer?
     @State private var copied = false
 
     var body: some View {
         let transcript = transcription.transcript(for: saved)
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Metin dökümü")
-                    .font(.headline)
-                    .foregroundStyle(Color.pkInk)
-                Spacer()
-                if let transcript {
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(transcript.plainText, forType: .string)
-                        copied = true
-                    } label: {
-                        Label(copied ? "Kopyalandı" : "Kopyala", systemImage: copied ? "checkmark" : "doc.on.doc")
-                            .font(.callout)
+        DocSection("Döküm", trailing: {
+            if let transcript {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(transcript.plainText, forType: .string)
+                    pkWithAnimation(.pkFade) { copied = true }
+                    Task {
+                        try? await Task.sleep(for: .seconds(2))
+                        pkWithAnimation(.pkFade) { copied = false }
                     }
-                    .buttonStyle(.textLink)
-                    .help("Metin dökümünü panoya kopyala")
+                } label: {
+                    Label(copied ? "Kopyalandı" : "Kopyala", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .contentTransition(.symbolEffect(.replace))
                 }
+                .buttonStyle(.textLink)
+                .help("Metin dökümünü panoya kopyala")
             }
+        }) {
+            ZStack(alignment: .topLeading) {
+                content(transcript)
+                    .transition(.pkRise)
+            }
+            .pkAnimation(.pkSpring, value: stateKey)
+        }
+        .onChange(of: saved.id) { _, _ in copied = false }
+    }
 
-            Group {
-                if let transcript {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if transcript.speakerIndices.count > 1 {
-                            SpeakerRoleRow(transcript: transcript) { index in
-                                transcription.setTherapist(index, for: saved)
-                            }
-                            Divider()
+    /// Bölümün hangi hâlde olduğu; hâl değişince içerik çapraz geçer.
+    private var stateKey: String {
+        if transcription.transcript(for: saved) != nil { return "done" }
+        if let job = transcription.jobs[saved.id] {
+            if case .failed = job.phase { return "failed" }
+            return "job"
+        }
+        switch transcription.modelState {
+        case .notDownloaded: return "model-missing"
+        case .downloading: return "model-downloading"
+        case .failed: return "model-failed"
+        case .onDisk, .loading, .loaded: return "ready"
+        }
+    }
+
+    @ViewBuilder
+    private func content(_ transcript: Transcript?) -> some View {
+            if let transcript {
+                VStack(alignment: .leading, spacing: 20) {
+                    if transcript.speakerIndices.count > 1 {
+                        SpeakerRoleRow(transcript: transcript) { index in
+                            transcription.setTherapist(index, for: saved)
                         }
-                        TranscriptList(transcript: transcript)
                     }
-                } else if let job = transcription.jobs[saved.id] {
-                    JobStatus(job: job) { transcription.enqueue(saved) }
-                } else {
-                    ModelGate(transcription: transcription) {
+                    if let player {
+                        PlayingTranscriptList(transcript: transcript, player: player)
+                    } else {
+                        TranscriptList(transcript: transcript, activeTurnID: nil, play: nil)
+                    }
+                }
+            } else if let job = transcription.jobs[saved.id] {
+                JobStatus(job: job, isThrottled: transcription.keepLoaded) { transcription.enqueue(saved) }
+            } else {
+                ModelGate(transcription: transcription) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Bu seans henüz metne çevrilmedi.")
+                            .font(.pkBody)
+                            .foregroundStyle(Color.pkMuted)
                         Button {
                             transcription.enqueue(saved)
                         } label: {
                             Label("Metne çevir", systemImage: "text.bubble")
                         }
-                        .buttonStyle(ProminentButtonStyle())
-                        .frame(maxWidth: 220)
+                        .pkProminentButtonStyle()
                     }
                 }
             }
-            .card()
-        }
-        .onChange(of: saved.id) { _, _ in copied = false }
     }
 }
 
+/// Oynatıcıyı izleyip çalan konuşma sırasını bulan ara katman.
+private struct PlayingTranscriptList: View {
+    let transcript: Transcript
+    @ObservedObject var player: SessionPlayer
+
+    var body: some View {
+        let turns = transcript.turns()
+        let time = player.currentTime
+        let active = player.isPlaying || time > 0
+            ? turns.last(where: { $0.start <= time + 0.2 && time <= $0.end + 1.5 })?.id
+            : nil
+        TranscriptList(transcript: transcript, activeTurnID: active) { start in
+            player.play(from: start)
+        }
+    }
+}
+
+/// Döküm, bir senaryo gibi: aynı kişinin art arda cümleleri tek paragraf olur.
+/// Zaman etiketine tıklayınca ses o andan çalar; çalan paragrafın solunda renkli çizgi.
 private struct TranscriptList: View {
     let transcript: Transcript
+    let activeTurnID: Int?
+    let play: ((TimeInterval) -> Void)?
 
     var body: some View {
         if transcript.lines.isEmpty {
             Text("Kayıtta anlaşılır bir konuşma bulunamadı.")
-                .font(.callout)
+                .font(.pkBody)
                 .foregroundStyle(Color.pkMuted)
         } else {
-            VStack(alignment: .leading, spacing: 14) {
-                ForEach(transcript.lines) { line in
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(Formatters.clock(line.start))
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(Color.pkMuted)
-                            .frame(width: 42, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(transcript.title(of: line))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(transcript.role(of: line).color)
-                            Text(line.text)
-                                .foregroundStyle(Color.pkInk)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
-                        }
-                    }
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(transcript.turns()) { turn in
+                    TurnRow(turn: turn, isActive: turn.id == activeTurnID, play: play)
+                        .id(turn.anchorID)
+                        // İlk ekrandaki paragraflar sırayla belirir; sonrakiler beklemez.
+                        .pkAppear(delay: 0.03 * Double(min(turn.id, 10)), offset: 6)
                 }
-                Divider()
                 Label("Bu Mac'te çevrildi, ses dışarı çıkmadı. Hatalar olabilir; notta kullanmadan önce kontrol edin.",
                       systemImage: "lock.fill")
-                    .font(.caption)
-                    .foregroundStyle(Color.pkMuted)
+                    .font(.pkMeta)
+                    .foregroundStyle(Color.pkFaint)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 12)
             }
         }
+    }
+}
+
+private struct TurnRow: View {
+    let turn: TranscriptTurn
+    let isActive: Bool
+    let play: ((TimeInterval) -> Void)?
+    @State private var isHovering = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(turn.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(turn.color)
+                if let play {
+                    Button {
+                        play(turn.start)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 8, weight: .bold))
+                                .opacity(isHovering || isActive ? 1 : 0)
+                            Text(Formatters.clock(turn.start))
+                                .monospacedDigit()
+                        }
+                        .font(.system(size: 11))
+                        .foregroundStyle(isHovering || isActive ? Color.pkAccent : Color.pkFaint)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Bu andan dinle")
+                    .accessibilityLabel("\(Formatters.clock(turn.start)) anından dinle")
+                } else {
+                    Text(Formatters.clock(turn.start))
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.pkFaint)
+                }
+            }
+            Text(turn.text)
+                .font(.pkBody)
+                .lineSpacing(pkBodyLineSpacing)
+                .foregroundStyle(Color.pkInk)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+        .padding(.vertical, 6)
+        .padding(.leading, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(alignment: .leading) {
+            // Çalan paragraf: solda konuşmacı renginde ince çizgi, hafif zemin.
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(turn.color.opacity(isActive ? 0.08 : 0))
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(turn.color)
+                        .frame(width: 3)
+                        .padding(.vertical, 6)
+                        .opacity(isActive ? 1 : 0)
+                }
+        }
+        .padding(.leading, -12)
+        .onHover { isHovering = $0 }
+        .pkAnimation(.pkFade, value: isActive)
+        .pkAnimation(.pkFade, value: isHovering)
     }
 }
 
@@ -133,37 +236,33 @@ private struct SpeakerRoleRow: View {
     let select: (Int) -> Void
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(systemName: "person.2.wave.2")
-                .font(.system(size: 12))
-                .foregroundStyle(Color.pkAccent)
-                .frame(width: 28, height: 28)
-                .background(Color.pkAccentSoft, in: Circle())
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Konuşmacılar sesten ayrıldı")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(Color.pkInk)
-                Text("\(transcript.speakerIndices.count) kişi bulundu. Hangisinin siz olduğunu kontrol edin.")
-                    .font(.caption)
-                    .foregroundStyle(Color.pkMuted)
-            }
-            Spacer()
-            Picker("Siz", selection: Binding(
-                get: { transcript.therapistSpeakerIndex ?? -1 },
-                set: { select($0) }
-            )) {
-                ForEach(transcript.speakerIndices, id: \.self) { index in
-                    Text(label(for: index)).tag(index)
+        Callout(systemImage: "person.2.wave.2") {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(transcript.speakerIndices.count) kişi sesten ayrıldı")
+                        .fontWeight(.semibold)
+                    Text("Hangisinin siz olduğunu kontrol edin.")
+                        .font(.pkMeta)
+                        .foregroundStyle(Color.pkMuted)
                 }
+                Spacer()
+                Picker("Siz", selection: Binding(
+                    get: { transcript.therapistSpeakerIndex ?? -1 },
+                    set: { select($0) }
+                )) {
+                    ForEach(transcript.speakerIndices, id: \.self) { index in
+                        Text(label(for: index)).tag(index)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+                .help("Kayıtta sizin sesiniz hangisi?")
             }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            .fixedSize()
-            .help("Kayıtta sizin sesiniz hangisi?")
         }
     }
 
-    /// "Kişi A: “Dinliyorum. Ne var aklında…”"
+    /// "Siz: Kişi A · “Dinliyorum. Ne var aklında…”"
     private func label(for index: Int) -> String {
         let first = transcript.lines.first { $0.speakerIndex == index }?.text ?? ""
         let snippet = first.count > 28 ? String(first.prefix(28)) + "…" : first
@@ -173,49 +272,65 @@ private struct SpeakerRoleRow: View {
 
 private struct JobStatus: View {
     let job: TranscriptionService.Job
+    /// Başka bir seans kaydediliyor; çeviri yavaş ilerler.
+    var isThrottled = false
     let retry: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if case let .failed(message) = job.phase {
-                Label("Çeviri tamamlanamadı.", systemImage: "exclamationmark.circle.fill")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(Color.pkDanger)
+        if case let .failed(message) = job.phase {
+            Callout(tone: .danger) {
+                Text("Çeviri tamamlanamadı.")
+                    .fontWeight(.semibold)
                 Text(message)
-                    .font(.caption)
+                    .font(.pkMeta)
                     .foregroundStyle(Color.pkMuted)
-                    .fixedSize(horizontal: false, vertical: true)
                 Button("Tekrar dene", action: retry)
                     .buttonStyle(.textLink)
-            } else {
-                HStack {
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline) {
                     Text(job.phase.title)
-                        .font(.callout.weight(.medium))
+                        .font(.pkBody)
                         .foregroundStyle(Color.pkInk)
+                        .contentTransition(.opacity)
+                        .pkAnimation(.pkFade, value: job.phase.title)
                     Spacer()
                     if case .transcribing = job.phase {
                         Text("%\(Int(job.progress * 100))")
-                            .font(.callout)
+                            .font(.pkMeta)
                             .monospacedDigit()
                             .foregroundStyle(Color.pkMuted)
+                            .contentTransition(.numericText())
+                            .pkAnimation(.pkFade, value: Int(job.progress * 100))
                     }
                 }
                 if case .transcribing = job.phase {
                     ProgressView(value: job.progress)
                         .tint(.pkAccent)
+                        .pkAnimation(.easeOut(duration: 0.4), value: job.progress)
                 } else {
                     ProgressView()
                         .progressViewStyle(.linear)
                         .tint(.pkAccent)
                 }
-                Text(job.phase == .loadingModel
-                     ? "İlk seferde macOS modeli bu Mac için hazırlar; birkaç dakika sürebilir."
-                     : "Bu Mac'te çevriliyor, ses dışarı çıkmıyor. 50 dakikalık bir seans birkaç dakika sürer.")
-                    .font(.caption)
+                Text(statusDetail)
+                    .font(.pkMeta)
                     .foregroundStyle(Color.pkMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.vertical, 4)
         }
+    }
+
+    private var statusDetail: String {
+        if job.phase == .loadingModel {
+            return "İlk seferde macOS modeli bu Mac için hazırlar; birkaç dakika sürebilir."
+        }
+        if isThrottled {
+            return "Şu an başka bir seans kaydediliyor. Kayıt aksamasın diye çeviri yavaş ilerler."
+        }
+        return "Bu Mac'te çevriliyor, ses dışarı çıkmıyor. 50 dakikalık bir seans birkaç dakika sürer. Bu sırada notlarınızı yazabilirsiniz."
     }
 }
 
@@ -227,42 +342,36 @@ struct ModelGate<Ready: View>: View {
     var body: some View {
         switch transcription.modelState {
         case .notDownloaded:
-            VStack(alignment: .leading, spacing: 10) {
+            Callout(systemImage: "arrow.down.circle") {
                 Text("Metne çevirme için Türkçe konuşma modeli gerekiyor.")
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(Color.pkInk)
+                    .fontWeight(.semibold)
                 Text("Model bir kez indirilir (\(transcription.downloadSizeText)) ve bu Mac'te çalışır. Seans sesleri hiçbir sunucuya gönderilmez.")
-                    .font(.caption)
+                    .font(.pkMeta)
                     .foregroundStyle(Color.pkMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button {
+                Button("Modeli indir (\(transcription.downloadSizeText))") {
                     Task { await transcription.downloadModel() }
-                } label: {
-                    Label("Modeli indir (\(transcription.downloadSizeText))", systemImage: "arrow.down.circle")
                 }
-                .buttonStyle(ProminentButtonStyle())
-                .frame(maxWidth: 260)
+                .pkProminentButtonStyle()
+                .padding(.top, 4)
             }
         case let .downloading(fraction):
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Model indiriliyor")
-                        .font(.callout.weight(.medium))
+                        .font(.pkBody)
                     Spacer()
                     Text("%\(Int(fraction * 100))")
-                        .font(.callout)
+                        .font(.pkMeta)
                         .monospacedDigit()
                         .foregroundStyle(Color.pkMuted)
                 }
                 ProgressView(value: fraction)
                     .tint(.pkAccent)
+                    .pkAnimation(.easeOut(duration: 0.4), value: fraction)
             }
         case let .failed(message):
-            VStack(alignment: .leading, spacing: 8) {
-                Label(message, systemImage: "exclamationmark.circle.fill")
-                    .font(.callout)
-                    .foregroundStyle(Color.pkDanger)
-                    .fixedSize(horizontal: false, vertical: true)
+            Callout(tone: .danger) {
+                Text(message)
                 Button("Tekrar dene") { Task { await transcription.downloadModel() } }
                     .buttonStyle(.textLink)
             }
@@ -272,31 +381,18 @@ struct ModelGate<Ready: View>: View {
     }
 }
 
-/// Yeni seans ekranındaki model satırı.
+/// Yeni seans sayfasındaki model satırı.
 struct ModelStatusRow: View {
     @ObservedObject var transcription: TranscriptionService
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "text.bubble")
-                .font(.system(size: 12))
-                .foregroundStyle(Color.pkAccent)
-                .frame(width: 28, height: 28)
-                .background(Color.pkAccentSoft, in: Circle())
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Türkçe konuşma modeli")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.pkInk)
-                ModelGate(transcription: transcription) {
-                    Text(transcription.modelState == .loaded
-                         ? "Hazır. Seans bitince metne çevirme kendiliğinden başlar."
-                         : "İndirildi. Seans bitince metne çevirme kendiliğinden başlar.")
-                        .font(.caption)
-                        .foregroundStyle(Color.pkMuted)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer(minLength: 0)
+        ModelGate(transcription: transcription) {
+            Label(transcription.modelState == .loaded
+                  ? "Türkçe konuşma modeli hazır."
+                  : "Türkçe konuşma modeli bu Mac'te yüklü.",
+                  systemImage: "checkmark.circle.fill")
+                .font(.pkMeta)
+                .foregroundStyle(Color.pkMuted)
         }
     }
 }

@@ -8,6 +8,8 @@
 	<string>Psikonot</string>
 	<key>CFBundleExecutable</key>
 	<string>Psikonot</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.psikonot.mac</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -24,12 +26,14 @@
 	<string>public.app-category.medical</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.4</string>
-	<key>LSUIElement</key>
-	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Psikonot, seans sırasında sizin sesinizi kaydetmek için mikrofonu kullanır. Kayıt yalnızca siz "Seansı başlat" dediğinizde başlar.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Psikonot, takviminizdeki sıradaki seansı hazırlamak için takviminizi okur. Takvim bilgileri bu Mac'ten çıkmaz, danışan adları saklanmaz ve takviminize hiçbir şey yazılmaz.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Psikonot, takviminizdeki sıradaki seansı hazırlamak için takviminizi okur. Takvim bilgileri bu Mac'ten çıkmaz, danışan adları saklanmaz ve takviminize hiçbir şey yazılmaz.</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Psikonot, online seanslarda danışanınızın sesini görüntülü görüşme uygulamasından ayrı bir kanal olarak kaydeder. Ekranınız kaydedilmez.</string>
 </dict>
